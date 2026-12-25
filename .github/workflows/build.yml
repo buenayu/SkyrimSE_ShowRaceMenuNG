@@ -1,0 +1,48 @@
+name: Build ShowRaceMenu NG
+
+on:
+  push:
+    branches:
+      - master
+      - "fix/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository and submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Configure MSVC x64 environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Set up XMake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+
+      - name: Configure
+        run: xmake f -y -p windows -a x64 -m releasedbg
+
+      - name: Build
+        run: xmake build -y
+
+      - name: Upload build outputs
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShowRaceMenu-NG-${{ github.sha }}
+          path: |
+            build/**/ShowRaceMenu-NG.dll
+            build/**/ShowRaceMenu-NG.pdb
+            dist/SKSE/Plugins/ShowRaceMenu-NG.dll
+            dist/SKSE/Plugins/ShowRaceMenu-NG.pdb
+          if-no-files-found: error
+          retention-days: 14
