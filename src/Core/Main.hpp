@@ -51,6 +51,10 @@ namespace SRMCore
 
 			skillSet.clear();
 			actorValueSnapshot.clear();
+			attributesSnapshotReady = false;
+			skillsSnapshotReady = false;
+			playerLevelSnapshotReady = false;
+			backupSessionReady = true;
 			extraSet = {};
 			extraSet.previousRace = race;
 			extraSet.isVampire = (VampireKeyword && race->HasKeyword(VampireKeyword));
@@ -66,7 +70,7 @@ namespace SRMCore
 
 			if (SettingsIni::bFillPlayerName) FillPlayerName();
 
-			if (restoreIsReady && debugVerboseMode > 1) TraceSnapshot(false);
+			if (debugVerboseMode > 1) TraceSnapshot(false);
 		}
 
 		static bool OverrideRaceMenu()
@@ -121,7 +125,7 @@ namespace SRMCore
 
 			std::lock_guard<std::mutex> lock(syncMutex);
 
-			if (restoreIsReady) {
+			if (backupSessionReady) {
 				if (extraSet.isVampire && SettingsIni::iVampireRaceSyncMode >= 1) SwitchToVampire();
 
 				RestoreStats(player);
@@ -137,6 +141,10 @@ namespace SRMCore
 
 			skillSet.clear();
 			actorValueSnapshot.clear();
+			attributesSnapshotReady = false;
+			skillsSnapshotReady = false;
+			playerLevelSnapshotReady = false;
+			backupSessionReady = false;
 			extraSet = {};
 		}
 
@@ -171,12 +179,10 @@ namespace SRMCore
 			auto* actorAV = player->AsActorValueOwner();
 			if (!actorAV) return;
 
-			auto* data = GetSkillsData(player);
-			if (!data) return;
-
 			auto* playerBase = player->GetActorBase();
-			if (!playerBase) return;
+			if (!playerBase || !extraSet.previousRace) return;
 
+			// Attribute snapshots are independent of SkillsData and skill thresholds.
 			if (SettingsIni::bRestoreAttributes) {
 				const float baseHealth = extraSet.previousRace->data.startingHealth + playerBase->actorData.healthOffset;
 				const float baseStamina = extraSet.previousRace->data.startingStamina + playerBase->actorData.staminaOffset;
@@ -185,30 +191,52 @@ namespace SRMCore
 				actorValueSnapshot[RE::ActorValue::kHealth] = actorAV->GetBaseActorValue(RE::ActorValue::kHealth) - baseHealth;
 				actorValueSnapshot[RE::ActorValue::kStamina] = actorAV->GetBaseActorValue(RE::ActorValue::kStamina) - baseStamina;
 				actorValueSnapshot[RE::ActorValue::kMagicka] = actorAV->GetBaseActorValue(RE::ActorValue::kMagicka) - baseMagicka;
+				attributesSnapshotReady =
+					actorValueSnapshot.contains(RE::ActorValue::kHealth) &&
+					actorValueSnapshot.contains(RE::ActorValue::kStamina) &&
+					actorValueSnapshot.contains(RE::ActorValue::kMagicka);
 			}
 
-			float skillLevelThresholds = 0.0f;
+			auto* data = GetSkillsData(player);
+			if (!data) {
+				if (SettingsIni::bRestoreSkills || SettingsIni::bFixPlayerLevel) {
+					logger::warn("BackupProcess: SkillsData is unavailable; skill and player-level restoration skipped.");
+				}
+				return;
+			}
+
 			if (SettingsIni::bRestoreSkills) {
+				float skillLevelThresholds = 0.0f;
+				bool allSkillThresholdsValid = true;
 				for (std::uint32_t i = 0; i < Skill::kTotal; ++i) {
 					auto skill = static_cast<Skill>(i);
+					const float threshold = data->skills[skill].levelThreshold;
+					if (!(threshold > 0.0f)) allSkillThresholdsValid = false;
+
 					skillSet[skill] = {
 						actorAV->GetBaseActorValue(SkillToActorValue(skill)),
 						data->skills[skill].xp,
-						data->skills[skill].levelThreshold,
+						threshold,
 						(SettingsIni::bRestoreLegendaryLevels ? data->legendaryLevels[skill] : 0)
 					};
-					skillLevelThresholds += data->skills[skill].levelThreshold;
+					skillLevelThresholds += threshold;
+				}
+
+				skillsSnapshotReady = !skillSet.empty() && allSkillThresholdsValid && skillLevelThresholds > 0.0f;
+				if (!skillsSnapshotReady) {
+					logger::warn("BackupProcess: Skill snapshot is invalid ({} skills, threshold total {:.2f}); skill restoration skipped.",
+						skillSet.size(), skillLevelThresholds);
 				}
 			}
 
 			if (SettingsIni::bFixPlayerLevel) {
 				playerLevelSnapshot = { data->xp, data->levelThreshold };
+				playerLevelSnapshotReady = data->levelThreshold > 0.0f;
+				if (!playerLevelSnapshotReady) {
+					logger::warn("BackupProcess: Player level threshold is invalid ({:.2f}); player-level restoration skipped.",
+						data->levelThreshold);
+				}
 			}
-
-			if (data->levelThreshold <= 0.0f || skillLevelThresholds <= 0.0f) {
-				logger::warn("BackupProcess: Player skills or AV are empty. Aborting.");
-				restoreIsReady = false;
-			} else restoreIsReady = true;
 		}
 
 		static void RestoreStats(RE::PlayerCharacter* player)
@@ -219,28 +247,27 @@ namespace SRMCore
 			if (!actorAV) return;
 
 			auto* data = GetSkillsData(player);
-			if (!data) return;
-
 			auto* playerRace = player->GetRace();
 			auto* playerBase = player->GetActorBase();
-			if (!playerRace || !playerBase) return;
 
-			if (SettingsIni::bRestoreAttributes) {
+			if (SettingsIni::bRestoreAttributes && attributesSnapshotReady && playerRace && playerBase) {
 				const float baseHealth = playerRace->data.startingHealth + playerBase->actorData.healthOffset;
 				const float baseStamina = playerRace->data.startingStamina + playerBase->actorData.staminaOffset;
 				const float baseMagicka = playerRace->data.startingMagicka + playerBase->actorData.magickaOffset;
 
-				actorAV->SetBaseActorValue(RE::ActorValue::kHealth, actorValueSnapshot[RE::ActorValue::kHealth] + baseHealth);
-				actorAV->SetBaseActorValue(RE::ActorValue::kStamina, actorValueSnapshot[RE::ActorValue::kStamina] + baseStamina);
-				actorAV->SetBaseActorValue(RE::ActorValue::kMagicka, actorValueSnapshot[RE::ActorValue::kMagicka] + baseMagicka);
+				actorAV->SetBaseActorValue(RE::ActorValue::kHealth, actorValueSnapshot.at(RE::ActorValue::kHealth) + baseHealth);
+				actorAV->SetBaseActorValue(RE::ActorValue::kStamina, actorValueSnapshot.at(RE::ActorValue::kStamina) + baseStamina);
+				actorAV->SetBaseActorValue(RE::ActorValue::kMagicka, actorValueSnapshot.at(RE::ActorValue::kMagicka) + baseMagicka);
 			}
 
-			if (SettingsIni::bRestoreSkills) {
-				if (SettingsIni::bApplyRaceSkillBoosts) ComputeSkillBoosts(extraSet.previousRace, playerRace);
+			if (data && SettingsIni::bRestoreSkills && skillsSnapshotReady) {
+				if (SettingsIni::bApplyRaceSkillBoosts && extraSet.previousRace && playerRace) {
+					ComputeSkillBoosts(extraSet.previousRace, playerRace);
+				}
 
 				for (auto& [skill, snap] : skillSet) {
 					actorAV->SetBaseActorValue(SkillToActorValue(skill), snap.level);
-					data->skills[skill].level  = snap.level;
+					data->skills[skill].level = snap.level;
 					data->skills[skill].xp = snap.xp;
 					data->skills[skill].levelThreshold = snap.levelThreshold;
 
@@ -250,7 +277,7 @@ namespace SRMCore
 				}
 			}
 
-			if (SettingsIni::bFixPlayerLevel) {
+			if (data && SettingsIni::bFixPlayerLevel && playerLevelSnapshotReady) {
 				data->xp = playerLevelSnapshot.first;
 				data->levelThreshold = playerLevelSnapshot.second;
 			}
@@ -423,6 +450,9 @@ namespace SRMCore
 		inline static std::unordered_map<RE::ActorValue, float> actorValueSnapshot;
 		inline static std::pair<float, float> playerLevelSnapshot;
 		inline static ExtraSnapshot extraSet;
-		inline static bool restoreIsReady = false;
+		inline static bool attributesSnapshotReady = false;
+		inline static bool skillsSnapshotReady = false;
+		inline static bool playerLevelSnapshotReady = false;
+		inline static bool backupSessionReady = false;
 	};
 }
