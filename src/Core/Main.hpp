@@ -209,23 +209,27 @@ namespace SRMCore
 				std::size_t validSkillCount = 0;
 				for (std::uint32_t i = 0; i < Skill::kTotal; ++i) {
 					auto skill = static_cast<Skill>(i);
-					const float level = actorAV->GetBaseActorValue(SkillToActorValue(skill));
+					const float actorValueLevel = actorAV->GetBaseActorValue(SkillToActorValue(skill));
+					const float skillDataLevel = data->skills[skill].level;
 					const float xp = data->skills[skill].xp;
 					const float threshold = data->skills[skill].levelThreshold;
-					const bool valid = std::isfinite(level) && std::isfinite(xp);
+					const bool valid = std::isfinite(actorValueLevel) &&
+						std::isfinite(skillDataLevel) &&
+						std::isfinite(xp);
 
 					skillSet[skill] = {
-						level,
+						actorValueLevel,
+						skillDataLevel,
 						xp,
 						threshold,
 						(SettingsIni::bRestoreLegendaryLevels ? data->legendaryLevels[skill] : 0),
 						valid
 					};
 					if (valid) ++validSkillCount;
-					if (!valid) logger::warn("BackupProcess: Invalid snapshot for skill {} (level {:.2f}, xp {:.2f}); this skill will be skipped.",
-						magic_enum::enum_name(skill), level, xp);
-					else if (!(threshold > 0.0f) || !std::isfinite(threshold))
-						logger::warn("BackupProcess: Skill {} has invalid threshold {:.2f}; level and XP will still be restored.",
+					if (!valid) logger::warn("BackupProcess: Invalid snapshot for skill {} (AV level {:.2f}, SkillData level {:.2f}, xp {:.2f}); this skill will be skipped.",
+						magic_enum::enum_name(skill), actorValueLevel, skillDataLevel, xp);
+					if (!std::isfinite(threshold))
+						logger::warn("BackupProcess: Skill {} has non-finite threshold {:.2f}; threshold will not be restored.",
 							magic_enum::enum_name(skill), threshold);
 				}
 
@@ -274,10 +278,11 @@ namespace SRMCore
 					if (!snap.valid) continue;
 
 					const auto av = SkillToActorValue(skill);
-					actorAV->SetBaseActorValue(av, snap.level);
-					data->skills[skill].level = snap.level;
+					actorAV->SetBaseActorValue(av, snap.actorValueLevel);
+					data->skills[skill].level = snap.skillDataLevel;
 					data->skills[skill].xp = snap.xp;
-					if (snap.levelThreshold > 0.0f && std::isfinite(snap.levelThreshold)) {
+					// Zero is a meaningful snapshot value and must be restored too.
+					if (std::isfinite(snap.levelThreshold)) {
 						data->skills[skill].levelThreshold = snap.levelThreshold;
 					}
 
@@ -285,8 +290,8 @@ namespace SRMCore
 						data->legendaryLevels[skill] = snap.legendaryLevels;
 					}
 					++restoredSkillCount;
-					logger::info("RestoreProcess: Restored skill {} to level {:.2f} (XP {:.2f}).",
-						magic_enum::enum_name(skill), snap.level, snap.xp);
+					logger::info("RestoreProcess: Restored skill {} (AV level {:.2f}, SkillData level {:.2f}, XP {:.2f}, threshold {:.2f}).",
+						magic_enum::enum_name(skill), snap.actorValueLevel, snap.skillDataLevel, snap.xp, snap.levelThreshold);
 				}
 				logger::info("RestoreProcess: Restored {}/{} skill snapshots.",
 					restoredSkillCount, skillSet.size());
@@ -325,7 +330,8 @@ namespace SRMCore
 				if (skill == Skill::kTotal) continue;
 
 				if (auto it = skillSet.find(skill); it != skillSet.end()) {
-					it->second.level -= static_cast<float>(boost.bonus);
+					it->second.actorValueLevel -= static_cast<float>(boost.bonus);
+					it->second.skillDataLevel -= static_cast<float>(boost.bonus);
 				}
 			}
 
@@ -338,7 +344,8 @@ namespace SRMCore
 				if (skill == Skill::kTotal) continue;
 
 				if (auto it = skillSet.find(skill); it != skillSet.end()) {
-					it->second.level += static_cast<float>(boost.bonus);
+					it->second.actorValueLevel += static_cast<float>(boost.bonus);
+					it->second.skillDataLevel += static_cast<float>(boost.bonus);
 				}
 			}
 		}
@@ -403,8 +410,8 @@ namespace SRMCore
 			TRACE("[{}] Skills:", phase);
 			for (auto& [skill, snap] : skillSet)
 			{
-				TRACE("  {:>12} | level: {:>6.2f} | xp: {:>8.2f} | threshold: {:>8.2f} | legendary: {}",
-					magic_enum::enum_name(skill), snap.level, snap.xp, snap.levelThreshold, snap.legendaryLevels);
+				TRACE("  {:>12} | AV level: {:>6.2f} | SkillData level: {:>6.2f} | xp: {:>8.2f} | threshold: {:>8.2f} | legendary: {}",
+					magic_enum::enum_name(skill), snap.actorValueLevel, snap.skillDataLevel, snap.xp, snap.levelThreshold, snap.legendaryLevels);
 			}
 
 			// --- Player Level ---
@@ -447,7 +454,8 @@ namespace SRMCore
 
 		struct SkillSnapshot
 		{
-			float level = 0.0f;
+			float actorValueLevel = 0.0f;
+			float skillDataLevel = 0.0f;
 			float xp = 0.0f;
 			float levelThreshold = 0.0f;
 			std::uint32_t legendaryLevels = 0;
