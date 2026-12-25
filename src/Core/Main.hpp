@@ -381,7 +381,7 @@ namespace SRMCore
 			TRACE("[{}] Actor Values:", phase);
 			for (auto& [av, value] : actorValueSnapshot)
 			{
-				TRACE("  {:>10} : {:.2f}", magic_enum::enum_name(av), value);
+				TRACE("  ActorValue({}) : {:.2f}", static_cast<std::underlying_type_t<RE::ActorValue>>(av), value);
 			}
 
 			// --- Skills ---
