@@ -206,27 +206,31 @@ namespace SRMCore
 			}
 
 			if (SettingsIni::bRestoreSkills) {
-				float skillLevelThresholds = 0.0f;
-				bool allSkillThresholdsValid = true;
+				std::size_t validSkillCount = 0;
 				for (std::uint32_t i = 0; i < Skill::kTotal; ++i) {
 					auto skill = static_cast<Skill>(i);
+					const float level = actorAV->GetBaseActorValue(SkillToActorValue(skill));
+					const float xp = data->skills[skill].xp;
 					const float threshold = data->skills[skill].levelThreshold;
-					if (!(threshold > 0.0f)) allSkillThresholdsValid = false;
+					const bool valid = std::isfinite(level) && std::isfinite(xp);
 
 					skillSet[skill] = {
-						actorAV->GetBaseActorValue(SkillToActorValue(skill)),
-						data->skills[skill].xp,
+						level,
+						xp,
 						threshold,
-						(SettingsIni::bRestoreLegendaryLevels ? data->legendaryLevels[skill] : 0)
+						(SettingsIni::bRestoreLegendaryLevels ? data->legendaryLevels[skill] : 0),
+						valid
 					};
-					skillLevelThresholds += threshold;
+					if (valid) ++validSkillCount;
+					if (!valid) logger::warn("BackupProcess: Invalid snapshot for skill {} (level {:.2f}, xp {:.2f}); this skill will be skipped.",
+						magic_enum::enum_name(skill), level, xp);
+					else if (!(threshold > 0.0f) || !std::isfinite(threshold))
+						logger::warn("BackupProcess: Skill {} has invalid threshold {:.2f}; level and XP will still be restored.",
+							magic_enum::enum_name(skill), threshold);
 				}
 
-				skillsSnapshotReady = !skillSet.empty() && allSkillThresholdsValid && skillLevelThresholds > 0.0f;
-				if (!skillsSnapshotReady) {
-					logger::warn("BackupProcess: Skill snapshot is invalid ({} skills, threshold total {:.2f}); skill restoration skipped.",
-						skillSet.size(), skillLevelThresholds);
-				}
+				skillsSnapshotReady = validSkillCount > 0;
+				logger::info("BackupProcess: Captured {}/{} valid skill snapshots.", validSkillCount, static_cast<std::size_t>(Skill::kTotal));
 			}
 
 			if (SettingsIni::bFixPlayerLevel) {
@@ -265,16 +269,27 @@ namespace SRMCore
 					ComputeSkillBoosts(extraSet.previousRace, playerRace);
 				}
 
+				std::size_t restoredSkillCount = 0;
 				for (auto& [skill, snap] : skillSet) {
-					actorAV->SetBaseActorValue(SkillToActorValue(skill), snap.level);
+					if (!snap.valid) continue;
+
+					const auto av = SkillToActorValue(skill);
+					actorAV->SetBaseActorValue(av, snap.level);
 					data->skills[skill].level = snap.level;
 					data->skills[skill].xp = snap.xp;
-					data->skills[skill].levelThreshold = snap.levelThreshold;
+					if (snap.levelThreshold > 0.0f && std::isfinite(snap.levelThreshold)) {
+						data->skills[skill].levelThreshold = snap.levelThreshold;
+					}
 
 					if (SettingsIni::bRestoreLegendaryLevels) {
 						data->legendaryLevels[skill] = snap.legendaryLevels;
 					}
+					++restoredSkillCount;
+					logger::info("RestoreProcess: Restored skill {} to level {:.2f} (XP {:.2f}).",
+						magic_enum::enum_name(skill), snap.level, snap.xp);
 				}
+				logger::info("RestoreProcess: Restored {}/{} skill snapshots.",
+					restoredSkillCount, skillSet.size());
 			}
 
 			if (data && SettingsIni::bFixPlayerLevel && playerLevelSnapshotReady) {
@@ -436,6 +451,7 @@ namespace SRMCore
 			float xp = 0.0f;
 			float levelThreshold = 0.0f;
 			std::uint32_t legendaryLevels = 0;
+			bool valid = true;
 		};
 
 		struct ExtraSnapshot
